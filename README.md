@@ -11,6 +11,7 @@ Browsers without DBSC never register, so their sessions keep working as before.
 ## Features
 
 - Registration and refresh endpoints, answered by the middleware.
+- A layer that requires the bound cookie on every route behind it.
 - Proofs signed with ES256, ES384 or RS256 and checked against the key from the registration. `none` is rejected.
 - Single-use challenges. Several can be open per session, and challenges sent in advance outlive the bound cookie, so a refresh needs no extra 403 round trip.
 - A bound cookie stored only as a SHA-256 hash, with a grace period after each refresh for requests that were already on their way.
@@ -124,6 +125,71 @@ async fn logout(session: Session, dbsc: Dbsc) -> Response {
 }
 ```
 
+### One check for many routes
+
+`RequireBoundLayer` does the check of `account` above for every route behind it. A request of a device bound session without a valid bound cookie gets 401, and the handlers stay unaware of DBSC. Requests without an app session, and those of sessions that never registered, pass. The layer must be inside `DbscLayer` and inside the layer that gives the request its app session. `login` and `logout` are the handlers of the first sample.
+
+```rust
+use axum::Router;
+use axum::extract::Request;
+use axum::routing::{get, post};
+use fred::prelude::{ClientLike, Config, Pool};
+use tower_session_dbsc::{
+  DbscConfig, DbscLayer, RedisKeyStore, RedisSessionStore, RequireBoundLayer,
+};
+use tower_sessions::{MemoryStore, Session, SessionManagerLayer};
+
+#[tokio::main]
+async fn main() {
+  let redis = Pool::new(
+    Config::from_url("redis://127.0.0.1:6379").unwrap(),
+    None,
+    None,
+    None,
+    4,
+  )
+  .unwrap();
+  redis.init().await.unwrap();
+
+  let dbsc = DbscLayer::new(
+    DbscConfig::new("https://example.com"),
+    RedisSessionStore::new(redis.clone()),
+    RedisKeyStore::new(redis),
+  );
+
+  let app = Router::new()
+    .route("/account", get(account))
+    .route("/orders", get(orders).post(place_order))
+    // Only the routes above: a device bound session needs its bound cookie for them.
+    .route_layer(RequireBoundLayer::new(session_binding))
+    .route("/login", post(login))
+    .route("/logout", post(logout))
+    .layer(SessionManagerLayer::new(MemoryStore::default()))
+    .layer(dbsc);
+
+  let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
+  axum::serve(listener, app).await.unwrap();
+}
+
+/// The binding that `login` registered, the tower-sessions session id.
+fn session_binding(request: &Request) -> Option<String> {
+  let session = request.extensions().get::<Session>()?;
+  session.id().map(|id| id.to_string())
+}
+
+async fn account() -> &'static str {
+  "account"
+}
+
+async fn orders() -> &'static str {
+  "orders"
+}
+
+async fn place_order() -> &'static str {
+  "order placed"
+}
+```
+
 ### Several services on one origin
 
 One service answers registration and refresh. Other services on the same origin share its stores and only check the bound cookie:
@@ -176,3 +242,7 @@ cargo test
 docker run -d --rm --name dbsc-test-redis -p 16379:6379 redis:8
 DBSC_TEST_REDIS_URL=redis://127.0.0.1:16379 cargo test --features redis
 ```
+
+## License
+
+[MIT](LICENSE)

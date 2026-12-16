@@ -18,7 +18,9 @@ use p256::ecdsa::{Signature, SigningKey};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{Bound, Dbsc, DbscConfig, DbscLayer, MemoryKeyStore, MemorySessionStore};
+use crate::{
+  Bound, Dbsc, DbscConfig, DbscLayer, MemoryKeyStore, MemorySessionStore, RequireBoundLayer,
+};
 
 const ORIGIN: &str = "https://w.bizkit.io";
 const CLEARED_COOKIE: &str = "__Host-dbsc=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict";
@@ -42,11 +44,20 @@ fn app(config: DbscConfig) -> Router {
     .route("/login", get(login))
     .route("/bound", get(bound))
     .route("/logout", get(logout))
+    .route(
+      "/protected",
+      get(|| async { "protected" }).route_layer(RequireBoundLayer::new(header_binding)),
+    )
     .layer(DbscLayer::new(
       config,
       MemorySessionStore::default(),
       MemoryKeyStore::default(),
     ))
+}
+
+fn header_binding(request: &Request) -> Option<String> {
+  let binding = request.headers().get("x-binding")?;
+  binding.to_str().ok().map(str::to_string)
 }
 
 fn signing_key() -> SigningKey {
@@ -214,6 +225,19 @@ async fn bound(app: &Router, binding: &str, cookie: Option<&str>) -> String {
     request = request.header("cookie", format!("JSESSIONID=x; __Host-dbsc={cookie}"));
   }
   body(send(app, request.body(Body::empty()).unwrap()).await).await
+}
+
+async fn protected(app: &Router, binding: Option<&str>, cookie: Option<&str>) -> StatusCode {
+  let mut request = Request::get("/protected");
+  if let Some(binding) = binding {
+    request = request.header("x-binding", binding);
+  }
+  if let Some(cookie) = cookie {
+    request = request.header("cookie", format!("JSESSIONID=x; __Host-dbsc={cookie}"));
+  }
+  send(app, request.body(Body::empty()).unwrap())
+    .await
+    .status()
 }
 
 /// The challenge of a 403 refresh answer.
@@ -605,4 +629,50 @@ async fn challenges_sent_in_advance_outlive_the_cookie_and_expired_ones_are_repl
   )
   .await;
   assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn require_bound_rejects_only_device_bound_sessions_without_their_cookie() {
+  let app = app(DbscConfig::new(ORIGIN));
+  assert_eq!(
+    protected(&app, None, None).await,
+    StatusCode::OK,
+    "no app session"
+  );
+  assert_eq!(
+    protected(&app, Some("b1"), None).await,
+    StatusCode::OK,
+    "a browser without DBSC"
+  );
+
+  let (cookie, _) = register(&app, "b1", &signing_key()).await;
+  assert_eq!(
+    protected(&app, Some("b1"), None).await,
+    StatusCode::UNAUTHORIZED
+  );
+  assert_eq!(
+    protected(&app, Some("b1"), Some("wrong")).await,
+    StatusCode::UNAUTHORIZED
+  );
+  assert_eq!(
+    protected(&app, Some("b1"), Some(&cookie)).await,
+    StatusCode::OK
+  );
+  assert_eq!(
+    protected(&app, Some("b2"), Some(&cookie)).await,
+    StatusCode::OK,
+    "another app session that never registered"
+  );
+}
+
+#[tokio::test]
+async fn require_bound_fails_outside_dbsc_layer() {
+  let app = Router::new().route(
+    "/protected",
+    get(|| async { "protected" }).route_layer(RequireBoundLayer::new(header_binding)),
+  );
+  assert_eq!(
+    protected(&app, None, None).await,
+    StatusCode::INTERNAL_SERVER_ERROR
+  );
 }
