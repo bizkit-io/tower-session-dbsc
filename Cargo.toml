@@ -3,8 +3,9 @@ name = "tower-session-dbsc"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-publish = false
+publish = true
 description = "Server side of Device Bound Session Credentials as a tower middleware"
+repository = "https://github.com/bizkit-io/tower-session-dbsc"
 
 [features]
 redis = ["dep:fred"]
