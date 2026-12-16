@@ -145,9 +145,9 @@ async fn log_in(app: &Router, binding: &str) -> (String, String) {
   )
 }
 
-fn register_request(authorization: &str, proof: &str) -> Request {
+/// Like Chrome, which sends the authorization only in the proof.
+fn register_request(proof: &str) -> Request {
   Request::post("/api/dbsc/register")
-    .header("authorization", authorization)
     .header("secure-session-response", format!("\"{proof}\""))
     .body(Body::empty())
     .unwrap()
@@ -167,10 +167,7 @@ async fn register(app: &Router, binding: &str, key: &SigningKey) -> (String, Str
   let (challenge, authorization) = log_in(app, binding).await;
   let response = send(
     app,
-    register_request(
-      &authorization,
-      &registration_proof(key, &challenge, &authorization),
-    ),
+    register_request(&registration_proof(key, &challenge, &authorization)),
   )
   .await;
   assert_eq!(response.status(), StatusCode::OK);
@@ -323,10 +320,7 @@ async fn treats_an_expired_cookie_as_invalid() {
   let (challenge, authorization) = log_in(&app, "b1").await;
   let response = send(
     &app,
-    register_request(
-      &authorization,
-      &registration_proof(&key, &challenge, &authorization),
-    ),
+    register_request(&registration_proof(&key, &challenge, &authorization)),
   )
   .await;
   let set_cookie = response.headers()["set-cookie"].to_str().unwrap();
@@ -344,11 +338,7 @@ async fn rejects_bad_registrations() {
   let app = app(DbscConfig::new(ORIGIN));
   let key = signing_key();
   let (challenge, authorization) = log_in(&app, "b1").await;
-  let reject = async |proof: String| {
-    send(&app, register_request(&authorization, &proof))
-      .await
-      .status()
-  };
+  let reject = async |proof: String| send(&app, register_request(&proof)).await.status();
 
   let other = signing_key();
   let signed_by_another_key = jwt(
@@ -378,6 +368,12 @@ async fn rejects_bad_registrations() {
     reject(registration_proof(&key, &challenge, "made-up")).await,
     StatusCode::BAD_REQUEST
   );
+  let without_authorization = jwt(
+    json!({"typ": "dbsc+jwt", "alg": "ES256", "jwk": jwk(&key)}),
+    json!({"jti": challenge}),
+    &key,
+  );
+  assert_eq!(reject(without_authorization).await, StatusCode::BAD_REQUEST);
 
   // The rejections above used neither the challenge nor the token.
   assert_eq!(

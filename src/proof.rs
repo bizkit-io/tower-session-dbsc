@@ -20,7 +20,8 @@ pub enum ProofError {
   /// The key does not match the algorithm, or it is too weak.
   UnsuitableKey,
   BadSignature,
-  WrongAuthorization,
+  /// The registration proof does not carry the authorization of the registration header.
+  MissingAuthorization,
 }
 
 impl std::fmt::Display for ProofError {
@@ -32,7 +33,7 @@ impl std::fmt::Display for ProofError {
       ProofError::WrongKeyPresence => write!(f, "the key is missing or not allowed here"),
       ProofError::UnsuitableKey => write!(f, "the key does not fit the algorithm"),
       ProofError::BadSignature => write!(f, "the signature does not verify"),
-      ProofError::WrongAuthorization => write!(f, "the authorization does not match"),
+      ProofError::MissingAuthorization => write!(f, "the proof has no authorization"),
     }
   }
 }
@@ -53,19 +54,21 @@ pub struct Proof {
   pub key: Option<Jwk>,
 }
 
-/// A registration proof carries its key and the authorization of the registration header.
-pub fn verify_registration(token: &str, authorization: &str) -> Result<Proof, ProofError> {
+/// A registration proof carries its key and the authorization of the registration header. The
+/// browser sends the authorization only in the signed claims, not in a request header.
+pub fn verify_registration(token: &str) -> Result<(Proof, String), ProofError> {
   let header = checked_header(token)?;
   let key = header.jwk.ok_or(ProofError::WrongKeyPresence)?;
   let (algorithm, claims) = verify(token, header.alg, &key)?;
-  if claims.authorization.as_deref() != Some(authorization) {
-    return Err(ProofError::WrongAuthorization);
-  }
-  Ok(Proof {
+  let authorization = claims
+    .authorization
+    .ok_or(ProofError::MissingAuthorization)?;
+  let proof = Proof {
     algorithm,
     challenge: claims.jti,
     key: Some(key),
-  })
+  };
+  Ok((proof, authorization))
 }
 
 /// A refresh proof is signed with the key of the registration, and must not carry a key.

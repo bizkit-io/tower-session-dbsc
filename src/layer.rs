@@ -9,7 +9,7 @@ use axum::extract::{FromRequestParts, Request};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use http::request::Parts;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use metrics::counter;
@@ -225,24 +225,20 @@ impl<S: SessionStore, K: KeyStore> Inner<S, K> {
   }
 
   async fn register(&self, headers: &HeaderMap) -> Response {
-    let token = headers
-      .get(AUTHORIZATION)
-      .and_then(|value| value.to_str().ok());
-    let proof = sf_string_header(headers, protocol::RESPONSE);
-    let (Some(token), Some(proof)) = (token, proof) else {
-      warn!("DBSC registration without authorization or proof");
+    let Some(proof) = sf_string_header(headers, protocol::RESPONSE) else {
+      warn!("DBSC registration without a proof");
       counter!("dbsc_registrations_total", "result" => "rejected").increment(1);
       return rejected(StatusCode::BAD_REQUEST);
     };
-    let proof = match verify_registration(&proof, token) {
-      Ok(proof) => proof,
+    let (proof, token) = match verify_registration(&proof) {
+      Ok(verified) => verified,
       Err(e) => {
         warn!(reason = %e, "DBSC registration proof rejected");
         counter!("dbsc_registrations_total", "result" => "rejected").increment(1);
         return rejected(StatusCode::BAD_REQUEST);
       }
     };
-    match self.create_session(token, proof).await {
+    match self.create_session(&token, proof).await {
       Ok(Some(response)) => {
         counter!("dbsc_registrations_total", "result" => "registered").increment(1);
         response
