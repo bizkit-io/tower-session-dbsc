@@ -21,9 +21,17 @@ Browsers without DBSC never register, so their sessions keep working as before.
 
 ## Installation
 
+The crate is published on [crates.io](https://crates.io/crates/tower-session-dbsc):
+
+```sh
+cargo add tower-session-dbsc --features redis
+```
+
+or in `Cargo.toml`:
+
 ```toml
 [dependencies]
-tower-session-dbsc = { git = "ssh://git@github.com/bizkit-io/tower-session-dbsc.git", features = ["redis"] }
+tower-session-dbsc = { version = "0.1", features = ["redis"] }
 ```
 
 The `redis` feature adds `RedisSessionStore` and `RedisKeyStore`, built on [fred](https://crates.io/crates/fred).
